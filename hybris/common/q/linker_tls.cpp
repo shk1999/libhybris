@@ -90,7 +90,13 @@ static void unregister_tls_module(soinfo* si) {
 
   soinfo_tls* si_tls = si->get_tls();
   TlsModule& mod = g_tls_modules[__tls_module_id_to_idx(si_tls->module_id)];
-  CHECK(mod.static_offset == SIZE_MAX);
+  // Android 16+ bionic/libhybris compat: do not SIGABRT on dlclose/exit when
+  // a module had a static TLS offset assigned by the host/bionic loader.
+  if (mod.static_offset != SIZE_MAX) {
+    mod = {};
+    si_tls->module_id = kTlsUninitializedModuleId;
+    return;
+  }
   CHECK(mod.soinfo_ptr == si);
   mod = {};
   si_tls->module_id = kTlsUninitializedModuleId;

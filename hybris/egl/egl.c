@@ -260,6 +260,12 @@ EGLDisplay __eglHybrisGetPlatformDisplayCommon(EGLenum platform,
 	}
 
 	struct _EGLDisplay *dpy = hybris_egl_display_get_mapping(real_display);
+	if (dpy && !ws_has_active_display()) {
+		/* Previous ws display was terminated and its native display may be freed;
+		 * release the stale mapping before binding a new native display. */
+		hybris_egl_display_release_mappings();
+		dpy = NULL;
+	}
 	if (!dpy) {
 		dpy = ws_GetDisplay(display_id);
 		if (!dpy) {
@@ -304,7 +310,8 @@ EGLBoolean eglTerminate(EGLDisplay dpy)
 	HYBRIS_DLSYSM(egl, &_eglTerminate, "eglTerminate");
 
 	struct _EGLDisplay *display = hybris_egl_display_get_mapping(dpy);
-	ws_Terminate(display);
+	if (display)
+		ws_Terminate(display);
 	return (*_eglTerminate)(dpy);
 }
 

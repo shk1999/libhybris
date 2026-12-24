@@ -130,6 +130,15 @@ void ws_Terminate(struct _EGLDisplay *dpy)
 	pthread_mutex_unlock(&mutex);
 }
 
+EGLBoolean ws_has_active_display(void)
+{
+	EGLBoolean active;
+	pthread_mutex_lock(&mutex);
+	active = (ws_init_count > 0) ? EGL_TRUE : EGL_FALSE;
+	pthread_mutex_unlock(&mutex);
+	return active;
+}
+
 void ws_releaseDisplay(struct _EGLDisplay *dpy)
 {
 	assert(ws != NULL);
