@@ -88,6 +88,21 @@ void ws_vkDestroySurfaceKHR(VkInstance instance, VkSurfaceKHR surface, const VkA
     _init_ws();
     ws->vkDestroySurfaceKHR(instance, surface, pAllocator);
 }
+
+void ws_vkResizeSurface(VkSurfaceKHR surface, uint32_t width, uint32_t height)
+{
+    _init_ws();
+    if (ws->vkResizeSurface)
+        ws->vkResizeSurface(surface, width, height);
+}
+
+int ws_vkHasSurface(VkSurfaceKHR surface)
+{
+    _init_ws();
+    if (ws->vkHasSurface)
+        return ws->vkHasSurface(surface);
+    return 0;
+}
 #endif
 
 void ws_vkSetInstanceProcAddrFunc(PFN_vkVoidFunction addr)

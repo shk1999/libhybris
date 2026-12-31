@@ -832,5 +832,6 @@ extern "C" void android_linker_init(int sdk_version, void* (*get_hooked_symbol)(
   DEBUG("sdk_version %d\n", sdk_version);
 
   init_default_namespaces(get_executable_path());
+  linker_finalize_static_tls();
   DEBUG("init_default_namespaces %d\n", sdk_version);
 }

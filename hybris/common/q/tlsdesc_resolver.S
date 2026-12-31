@@ -30,6 +30,7 @@
 #include <private/bionic_asm.h>
 
 .globl __tls_get_addr
+.hidden __tls_get_addr
 
 // These resolver functions must preserve every register except x0. They set x0
 // to the offset of the TLS symbol relative to the thread pointer.
@@ -40,50 +41,10 @@ ENTRY_PRIVATE(tlsdesc_resolver_static)
 END(tlsdesc_resolver_static)
 
 ENTRY_PRIVATE(tlsdesc_resolver_dynamic)
-  stp x19, x20, [sp, #-32]!
-  .cfi_def_cfa_offset 32
-  .cfi_rel_offset x19, 0
-  .cfi_rel_offset x20, 8
-  stp x21, x22, [sp, #16]
-  .cfi_rel_offset x21, 16
-  .cfi_rel_offset x22, 24
-
-  mrs x19, tpidr_el0            // __get_tls()
-  ldr x20, [x19, #(TLS_SLOT_DTV * 8)]
-  ldr x21, [x20]                // TlsDtv::generation
-
+  // In libhybris, the host glibc owns [tpidr_el0 + 0] (glibc's DTV), so route
+  // all Bionic TLSDESC accesses through tlsdesc_resolver_dynamic_slow_path ->
+  // __tls_get_addr, which stores the Bionic DTV in glibc's own TLS safely.
   ldr x0, [x0, #8]              // TlsDynamicResolverArg*
-  ldr x22, [x0]                 // TlsDynamicResolverArg::generation
-
-  cmp x21, x22
-  b.lo .fallback
-
-  ldr x21, [x0, #8]             // TlsIndex::module_id
-  ldr x22, [x0, #16]            // TlsIndex::offset
-  ldr x21, [x20, x21, lsl #3]   // TlsDtv::modules[module_id]
-  cbz x21, .fallback
-  add x0, x21, x22
-  sub x0, x0, x19
-
-  ldp x21, x22, [sp, #16]
-  .cfi_remember_state
-  .cfi_restore x21
-  .cfi_restore x22
-  ldp x19, x20, [sp], #32
-  .cfi_adjust_cfa_offset -32
-  .cfi_restore x19
-  .cfi_restore x20
-  ret
-
-.fallback:
-  .cfi_restore_state
-  ldp x21, x22, [sp, #16]
-  .cfi_restore x21
-  .cfi_restore x22
-  ldp x19, x20, [sp], #32
-  .cfi_adjust_cfa_offset -32
-  .cfi_restore x19
-  .cfi_restore x20
   b tlsdesc_resolver_dynamic_slow_path
 END(tlsdesc_resolver_dynamic)
 

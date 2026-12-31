@@ -18,6 +18,7 @@
 #include <assert.h>
 #include <algorithm>
 #include <map>
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -51,28 +52,35 @@ struct WaylandDisplay {
     wl_registry *registry;
     android_wlegl *wlegl;
     WaylandNativeWindow *window;
+    struct wl_egl_window *wl_egl_win;
     wl_display *wl_dpy_wrapper;
 };
 
 static bool init_done = false;
+static pthread_mutex_t _map_mutex = PTHREAD_MUTEX_INITIALIZER;
 
 /* Keep track of active Vulkan window surfaces */
 static std::map<VkSurfaceKHR,struct WaylandDisplay *> _surface_window_map;
 
 int vulkan_wayland_has_mapping(VkSurfaceKHR surface)
 {
-    return (_surface_window_map.find(surface) != _surface_window_map.end());
+    pthread_mutex_lock(&_map_mutex);
+    int res = (_surface_window_map.find(surface) != _surface_window_map.end());
+    pthread_mutex_unlock(&_map_mutex);
+    return res;
 }
 
 void vulkan_wayland_push_mapping(VkSurfaceKHR surface, struct WaylandDisplay *wdpy)
 {
-    assert(!vulkan_wayland_has_mapping(surface));
-
+    pthread_mutex_lock(&_map_mutex);
+    assert(_surface_window_map.find(surface) == _surface_window_map.end());
     _surface_window_map[surface] = wdpy;
+    pthread_mutex_unlock(&_map_mutex);
 }
 
 struct WaylandDisplay *vulkan_wayland_pop_mapping(VkSurfaceKHR surface)
 {
+    pthread_mutex_lock(&_map_mutex);
     std::map<VkSurfaceKHR, struct WaylandDisplay *>::iterator it;
     it = _surface_window_map.find(surface);
 
@@ -81,6 +89,7 @@ struct WaylandDisplay *vulkan_wayland_pop_mapping(VkSurfaceKHR surface)
 
     struct WaylandDisplay *result = it->second;
     _surface_window_map.erase(it);
+    pthread_mutex_unlock(&_map_mutex);
     return result;
 }
 
@@ -170,7 +179,7 @@ VkResult waylandws_vkCreateInstance(const VkInstanceCreateInfo *pCreateInfo, con
     VkInstanceCreateInfo createInfo = *pCreateInfo;
     VkResult result;
     // Temporary array to replace wayland surface extension with Android surface extension
-    char **enabledExtensions = (char **)malloc(pCreateInfo->enabledExtensionCount * sizeof(char *));
+    char **enabledExtensions = NULL;
     uint32_t i;
 
     if (_vkCreateInstance == NULL) {
@@ -178,24 +187,29 @@ VkResult waylandws_vkCreateInstance(const VkInstanceCreateInfo *pCreateInfo, con
             (*_vkGetInstanceProcAddr)(NULL, "vkCreateInstance");
     }
 
-    for (i = 0; i < pCreateInfo->enabledExtensionCount; i++) {
-        enabledExtensions[i] = (char *)malloc(VK_MAX_EXTENSION_NAME_SIZE * sizeof(char));
-        if (strcmp(pCreateInfo->ppEnabledExtensionNames[i], VK_KHR_WAYLAND_SURFACE_EXTENSION_NAME) == 0) {
-            strncpy(enabledExtensions[i], VK_KHR_ANDROID_SURFACE_EXTENSION_NAME, VK_MAX_EXTENSION_NAME_SIZE);
-        } else {
-            strncpy(enabledExtensions[i], pCreateInfo->ppEnabledExtensionNames[i], VK_MAX_EXTENSION_NAME_SIZE);
+    if (pCreateInfo->enabledExtensionCount > 0) {
+        enabledExtensions = (char **)malloc(pCreateInfo->enabledExtensionCount * sizeof(char *));
+        for (i = 0; i < pCreateInfo->enabledExtensionCount; i++) {
+            enabledExtensions[i] = (char *)malloc(VK_MAX_EXTENSION_NAME_SIZE * sizeof(char));
+            if (strcmp(pCreateInfo->ppEnabledExtensionNames[i], VK_KHR_WAYLAND_SURFACE_EXTENSION_NAME) == 0) {
+                strncpy(enabledExtensions[i], VK_KHR_ANDROID_SURFACE_EXTENSION_NAME, VK_MAX_EXTENSION_NAME_SIZE);
+            } else {
+                strncpy(enabledExtensions[i], pCreateInfo->ppEnabledExtensionNames[i], VK_MAX_EXTENSION_NAME_SIZE);
+            }
         }
+        createInfo.ppEnabledExtensionNames = enabledExtensions;
     }
-    createInfo.ppEnabledExtensionNames = enabledExtensions;
 
     // Call actual vkCreateInstance
     result = (*_vkCreateInstance)(&createInfo, pAllocator, pInstance);
 
-    // Free temporary array
-    for (i = 0; i < pCreateInfo->enabledExtensionCount; i++) {
-        free(enabledExtensions[i]);
+    if (enabledExtensions) {
+        // Free temporary array
+        for (i = 0; i < pCreateInfo->enabledExtensionCount; i++) {
+            free(enabledExtensions[i]);
+        }
+        free(enabledExtensions);
     }
-    free(enabledExtensions);
 
     return result;
 }
@@ -253,9 +267,11 @@ static VkResult waylandws_vkCreateWaylandSurfaceKHR(VkInstance instance,
 
     if (result == VK_SUCCESS) {
         wdpy->window = win;
+        wdpy->wl_egl_win = window;
         vulkan_wayland_push_mapping(*pSurface, wdpy);
     } else {
         HYBRIS_ERROR("vkCreateAndroidSurfaceKHR failed");
+        wl_egl_window_destroy(window);
         win->common.decRef(&win->common);
         freeWaylandDisplay(wdpy);
     }
@@ -287,6 +303,23 @@ static void waylandws_vkDestroySurfaceKHR(VkInstance instance, VkSurfaceKHR surf
     }
 }
 
+static void waylandws_vkResizeSurface(VkSurfaceKHR surface, uint32_t width, uint32_t height)
+{
+    pthread_mutex_lock(&_map_mutex);
+    std::map<VkSurfaceKHR, struct WaylandDisplay *>::iterator it = _surface_window_map.find(surface);
+    struct wl_egl_window *egl_win = (it != _surface_window_map.end() && it->second) ? it->second->wl_egl_win : NULL;
+    pthread_mutex_unlock(&_map_mutex);
+
+    if (egl_win && width > 0 && height > 0) {
+        wl_egl_window_resize(egl_win, (int)width, (int)height, 0, 0);
+    }
+}
+
+static int waylandws_vkHasSurface(VkSurfaceKHR surface)
+{
+    return vulkan_wayland_has_mapping(surface);
+}
+
 extern "C" void waylandws_vkSetInstanceProcAddrFunc(PFN_vkVoidFunction addr)
 {
     if (_vkGetInstanceProcAddr == NULL)
@@ -301,5 +334,7 @@ struct ws_module ws_module_info = {
     waylandws_vkCreateWaylandSurfaceKHR,
     waylandws_vkGetPhysicalDeviceWaylandPresentationSupportKHR,
     waylandws_vkDestroySurfaceKHR,
+    waylandws_vkResizeSurface,
+    waylandws_vkHasSurface,
     waylandws_vkSetInstanceProcAddrFunc,
 };
